@@ -13,3 +13,36 @@ A biblioteca Jackson, que vem com o Spring Boot, transforma o DTO em JSON.
 O @RestController envia o JSON de volta para o Angular.
 
 O Angular recebe o JSON para usar na tela. A resposta não apaga os dados: o que foi salvo continua no PostgreSQL.
+
+
+
+
+
+
+
+
+
+===============================================
+
+=== [ BE-08: Observações e Responsáveis ] ===
+Vcs lembram que na folha de papel la do setor a equipe anotava à mão observações tipo: "água turva no aquário x" e quem era o responsável da semana?
+Nesse BE-08 eu criei no sistema duas funções para isso:
+    - Escrever a observação de um tanque numa semana. Tipo: "Água turva, trocar filtro";
+    - Definir os responsáveis da semana. Tipo: Débora;
+
+Ai agora tem dois endpoints novos:
+PATCH "/semanas/{semanaId}/itens/{aquarioTanqueId}/observacao" / "{ "observacao": "Água turva" }";
+PUT   "/semanas/{semanaId}/responsaveis" / { "responsaveis": ["Débora"] }
+
+Lembrete:
+PATCH => "altere só uma parte". Aqui muda só a observação e o resto da linha do tanque fica intacto.
+PUT => "substitua tudo". A lista enviada vira a lista completa de responsáveis.
+
+Ai algumas observações que eu pedi pra IA aplicar também:
+- Pode ser apagada: enviar texto vazio ("") limpa a observação, pra quando o problema for solucionado ja.
+- Tem limite de 500 caracteres.
+- Espaços sobrando no começo e no fim são ignorados.
+- Só aceita nomes de usuários que já existem no bd e estão ativos.
+- Semanas antigas ficam somente leitura, para preservar o histórico. Ou sejaa, qualquer tentativa de alteração é recusada.
+
+===============================================
