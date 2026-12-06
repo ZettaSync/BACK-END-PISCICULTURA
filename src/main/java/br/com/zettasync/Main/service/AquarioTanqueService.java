@@ -15,7 +15,7 @@ import java.util.List;
 // @Service marca esta classe como "camada de regras de negócio".
 // O Spring cria UMA instância dela automaticamente (isso se chama "bean")
 // e entrega para quem precisar (o controller).
-// Fluxo da API:  Angular -> Controller -> Service -> Repository -> Banco
+// Fluxo da API:  Angular -> Controller -> Service -> Repository ->9c3fac7 — feat(aquario-tanque): add CRUD endpoints with soft-delete and error handling Banco
 @Service
 public class AquarioTanqueService {
 
