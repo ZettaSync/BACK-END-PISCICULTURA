@@ -231,6 +231,15 @@ public class SemanaControleService {
         return nome.trim().toLowerCase(Locale.ROOT);
     }
 
+
+    @Transactional(readOnly = true)
+    public List<SemanaControleDTO> listarSemanas() {
+        return semanaRepository.findAllByOrderByDataInicioDesc()
+                .stream()
+                .map(this::paraDTO)
+                .toList();
+    }
+
     // ---------- Conversão ENTIDADE -> DTO ----------
     // Entidade = classe ligada ao banco. DTO = o formato do contrato JSON enviado ao Angular.
     // Converter evita expor detalhes internos do banco e mantém o contrato estável.

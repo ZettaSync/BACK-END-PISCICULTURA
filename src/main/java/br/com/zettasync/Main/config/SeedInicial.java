@@ -49,4 +49,7 @@ public class SeedInicial implements CommandLineRunner {
         r.setAtivo(true);
         return r;
     }
+
+
 }
+

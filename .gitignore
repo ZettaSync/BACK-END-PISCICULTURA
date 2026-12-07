@@ -40,7 +40,6 @@ build/
 /.nb-gradle/
 
 ### Configurações locais e credenciais ###
-src/main/resources/application.properties
 .env
 
 ### Sistema operacional ###

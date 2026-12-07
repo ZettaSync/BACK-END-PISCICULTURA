@@ -12,6 +12,8 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.http.ResponseEntity;
+import java.util.List;
 
 /**
  * Controller = a "porta de entrada" da API. Ele recebe as requisições HTTP do
@@ -43,6 +45,11 @@ public class SemanaControleController {
             // A transação anterior já foi desfeita, então a nova tentativa encontra a semana criada.
             return service.obterOuCriarSemanaAtual();
         }
+    }
+
+    @GetMapping("/semanas")
+    public ResponseEntity<List<SemanaControleDTO>> listarSemanas() {
+        return ResponseEntity.ok(service.listarSemanas());
     }
 
     // ---------------- BE-08: Observações e Responsáveis ----------------
