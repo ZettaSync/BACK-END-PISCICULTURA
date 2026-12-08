@@ -3,6 +3,21 @@ package br.com.zettasync.Main.dto;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 
+/**
+ * DTO (Data Transfer Object) = o "formato do JSON" que trafega entre o Angular
+ * e a API. Ele é separado da entidade para controlarmos exatamente o que é
+ * enviado e recebido. Aqui o operador aparece como NOME (texto), e não como
+ * objeto Usuario inteiro.
+ *
+ * BE-11: ganhou o campo "ativo" (contrato compartilhado com o front-end).
+ * Exemplo de JSON de uma tarefa do LAO:
+ * {
+ *   "id": 7, "titulo": "Trocar filtro do Oscar", "descricao": "Filtro externo",
+ *   "dataPrevista": "2026-12-08", "criadoPor": "Débora", "responsavel": "Bolsista 1",
+ *   "concluida": false, "concluidaPor": null, "horarioConclusao": null,
+ *   "ativo": true
+ * }
+ */
 public class TarefaAvulsaDTO {
     private Long id;
     private String titulo;
@@ -13,7 +28,10 @@ public class TarefaAvulsaDTO {
     private boolean concluida;
     private String concluidaPor;
     private LocalDateTime horarioConclusao;
+    // BE-11: false = tarefa "excluída" (desativada). Começa como true.
+    private boolean ativo = true;
 
+    // Construtor vazio: o Spring (biblioteca Jackson) usa para montar o objeto a partir do JSON.
     public TarefaAvulsaDTO() {}
 
     public Long getId() { return id; }
@@ -34,4 +52,6 @@ public class TarefaAvulsaDTO {
     public void setConcluidaPor(String concluidaPor) { this.concluidaPor = concluidaPor; }
     public LocalDateTime getHorarioConclusao() { return horarioConclusao; }
     public void setHorarioConclusao(LocalDateTime horarioConclusao) { this.horarioConclusao = horarioConclusao; }
+    public boolean isAtivo() { return ativo; }
+    public void setAtivo(boolean ativo) { this.ativo = ativo; }
 }

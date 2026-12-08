@@ -15,37 +15,51 @@ import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
 
-// Regras das tarefas avulsas (RF-05): criar na hora, listar do dia e concluir.
+/**
+ * Regras das tarefas avulsas (RF-05): criar na hora, listar do dia, concluir
+ * e (BE-11) editar e desativar ("excluir" sem apagar do banco).
+ *
+ * @Service = marca esta classe como "camada de regras de negócio". O Spring cria
+ * UMA instância dela sozinho (um "bean") e entrega ao Controller.
+ * Fluxo: Angular -> Controller -> Service -> Repository -> Banco.
+ */
 @Service
 public class TarefaAvulsaService {
 
+    // Limites iguais aos das colunas da entidade TarefaAvulsa.
     private static final int MAX_TITULO = 200;
     private static final int MAX_DESCRICAO = 1000;
 
     private final TarefaAvulsaRepository tarefaRepository;
     private final UsuarioRepository usuarioRepository;
 
+    // Injeção de dependência: o Spring entrega os dois repositories prontos.
     public TarefaAvulsaService(TarefaAvulsaRepository tarefaRepository,
                                UsuarioRepository usuarioRepository) {
         this.tarefaRepository = tarefaRepository;
         this.usuarioRepository = usuarioRepository;
     }
 
-    // Lista as tarefas de um dia: pendentes primeiro, depois por id.
-    // Se a data não for enviada, usa hoje.
+    // Lista as tarefas ATIVAS de um dia: pendentes primeiro, depois por id.
+    // Se a data não for enviada, usa hoje. Tarefas desativadas não aparecem.
+    // @Transactional(readOnly = true): transação só de leitura. Necessária porque
+    // criador/responsável são LAZY (buscados no banco só quando lidos em paraDTO).
     @Transactional(readOnly = true)
     public List<TarefaAvulsaDTO> listarPorData(LocalDate data) {
         LocalDate dia = (data != null) ? data : LocalDate.now();
+        // Ordena por "concluida" (false vem antes de true) e depois por "id".
         Sort ordenacao = Sort.by("concluida", "id");
 
         List<TarefaAvulsaDTO> resposta = new ArrayList<>();
-        for (TarefaAvulsa tarefa : tarefaRepository.findByDataPrevista(dia, ordenacao)) {
+        for (TarefaAvulsa tarefa : tarefaRepository.findByDataPrevistaAndAtivoTrue(dia, ordenacao)) {
             resposta.add(paraDTO(tarefa));
         }
         return resposta;
     }
 
-    // Cria uma tarefa. O id e os campos de conclusão do DTO de entrada são ignorados.
+    // Cria uma tarefa. O id, os campos de conclusão e o "ativo" do DTO de entrada
+    // são ignorados: uma tarefa nova sempre nasce ativa e pendente.
+    // @Transactional (escrita): se algo falhar no meio, o Spring desfaz tudo (rollback).
     @Transactional
     public TarefaAvulsaDTO criar(TarefaAvulsaDTO dto) {
         String titulo = validarTexto(dto.getTitulo(), "titulo", MAX_TITULO);
@@ -63,24 +77,94 @@ public class TarefaAvulsaService {
             tarefa.setResponsavel(buscarUsuario(dto.getResponsavel(), "responsavel"));
         }
 
+        // save() com id null faz um INSERT e devolve a tarefa já com o id gerado.
+        return paraDTO(tarefaRepository.save(tarefa));
+    }
+
+    /**
+     * BE-11: edita os dados de uma tarefa (PUT /tarefas/{id}).
+     * Só altera: titulo, descricao, dataPrevista e responsavel.
+     * NÃO altera: id, criadoPor, concluída/concluidaPor/horário e ativo
+     * (para desativar existe o método alterarStatus).
+     *
+     * Regras:
+     *  - tarefa desativada não pode ser editada (reative antes);
+     *  - tarefa já concluída não pode ser editada, para não reescrever o que
+     *    já foi feito (o histórico de quem fez e quando fica fiel);
+     *  - titulo é obrigatório; descricao vazia vira null;
+     *  - dataPrevista não enviada = mantém a data atual da tarefa;
+     *  - responsavel não enviado = REMOVE o responsável (PUT substitui os dados).
+     */
+    @Transactional
+    public TarefaAvulsaDTO atualizar(Long id, TarefaAvulsaDTO dto) {
+        // Busca a tarefa (ou lança 404 se o id não existir).
+        TarefaAvulsa tarefa = buscarEntidade(id);
+
+        if (!tarefa.isAtivo()) {
+            throw new RequisicaoInvalidaException(
+                    "Tarefa desativada não pode ser editada. Reative-a primeiro.");
+        }
+        if (tarefa.isConcluida()) {
+            throw new RequisicaoInvalidaException("Tarefa concluída não pode ser editada.");
+        }
+
+        // Valida TUDO antes de alterar a entidade, para não deixar dados pela metade.
+        String titulo = validarTexto(dto.getTitulo(), "titulo", MAX_TITULO);
+        String descricao = limparDescricao(dto.getDescricao());
+        Usuario novoResponsavel = null;
+        if (dto.getResponsavel() != null && !dto.getResponsavel().isBlank()) {
+            novoResponsavel = buscarUsuario(dto.getResponsavel(), "responsavel");
+        }
+
+        // Agora que está tudo válido, aplica as mudanças.
+        tarefa.setTitulo(titulo);
+        tarefa.setDescricao(descricao);
+        if (dto.getDataPrevista() != null) {
+            tarefa.setDataPrevista(dto.getDataPrevista());
+        }
+        tarefa.setResponsavel(novoResponsavel);
+
+        // save() com id existente faz um UPDATE.
+        return paraDTO(tarefaRepository.save(tarefa));
+    }
+
+    /**
+     * BE-11: "exclui" ou reativa a tarefa SEM apagar do banco (PATCH /tarefas/{id}/status).
+     * ativo=false = excluída (some da lista do dia). ativo=true = volta a aparecer.
+     * Pode ser usado mesmo em tarefa concluída (ex.: concluída por engano).
+     */
+    @Transactional
+    public TarefaAvulsaDTO alterarStatus(Long id, Boolean ativo) {
+        // "Boolean" (com B maiúsculo) aceita null, então conseguimos detectar campo ausente.
+        if (ativo == null) {
+            throw new RequisicaoInvalidaException("O campo 'ativo' é obrigatório (true ou false).");
+        }
+        TarefaAvulsa tarefa = buscarEntidade(id);
+        tarefa.setAtivo(ativo);
         return paraDTO(tarefaRepository.save(tarefa));
     }
 
     // Marca a tarefa como concluída, gravando quem concluiu e quando.
     // Não permite concluir de novo, para não sobrescrever quem fez de fato.
+    // BE-11: também não permite concluir uma tarefa desativada.
     @Transactional
     public TarefaAvulsaDTO concluir(Long id, String nomeUsuario) {
         TarefaAvulsa tarefa = buscarEntidade(id);
 
+        if (!tarefa.isAtivo()) {
+            throw new RequisicaoInvalidaException(
+                    "Tarefa desativada não pode ser concluída. Reative-a primeiro.");
+        }
         if (tarefa.isConcluida()) {
             throw new RequisicaoInvalidaException("Esta tarefa já foi concluída.");
         }
-
 
         tarefa.concluir(buscarUsuario(nomeUsuario, "usuario"));
         return paraDTO(tarefaRepository.save(tarefa));
     }
 
+    // Busca a tarefa pelo id. findById devolve um Optional (uma "caixa" que pode
+    // estar vazia). orElseThrow lança a exceção se estiver vazia (vira HTTP 404).
     private TarefaAvulsa buscarEntidade(Long id) {
         return tarefaRepository.findById(id)
                 .orElseThrow(() -> new RecursoNaoEncontradoException(
@@ -88,6 +172,7 @@ public class TarefaAvulsaService {
     }
 
     // Converte o nome recebido do front no Usuario do banco.
+    // Ex.: "Débora" -> objeto Usuario da Débora. Sem nome ou nome inexistente = erro.
     private Usuario buscarUsuario(String nome, String campo) {
         if (nome == null || nome.isBlank()) {
             throw new RequisicaoInvalidaException("O campo '" + campo + "' é obrigatório.");
@@ -97,6 +182,7 @@ public class TarefaAvulsaService {
                         "Operador '" + nome.trim() + "' não encontrado."));
     }
 
+    // Valida texto obrigatório: não pode ser vazio nem passar do limite. Devolve sem espaços nas pontas.
     private String validarTexto(String texto, String campo, int limite) {
         if (texto == null || texto.isBlank()) {
             throw new RequisicaoInvalidaException("O campo '" + campo + "' é obrigatório.");
@@ -118,6 +204,7 @@ public class TarefaAvulsaService {
     }
 
     // Entidade -> DTO. Mostra o nome dos operadores, não o objeto Usuario.
+    // Nunca devolvemos a entidade direto ao Angular: o DTO controla o que é exposto.
     private TarefaAvulsaDTO paraDTO(TarefaAvulsa t) {
         TarefaAvulsaDTO dto = new TarefaAvulsaDTO();
         dto.setId(t.getId());
@@ -129,6 +216,7 @@ public class TarefaAvulsaService {
         dto.setConcluida(t.isConcluida());
         dto.setConcluidaPor(t.getConcluidaPor() != null ? t.getConcluidaPor().getNome() : null);
         dto.setHorarioConclusao(t.getHorarioConclusao());
+        dto.setAtivo(t.isAtivo());
         return dto;
     }
 }

@@ -1,5 +1,6 @@
 package br.com.zettasync.Main.controller;
 
+import br.com.zettasync.Main.dto.AtualizarStatusDTO;
 import br.com.zettasync.Main.dto.TarefaAvulsaDTO;
 import br.com.zettasync.Main.service.TarefaAvulsaService;
 import org.springframework.format.annotation.DateTimeFormat;
@@ -9,18 +10,30 @@ import org.springframework.web.bind.annotation.*;
 import java.time.LocalDate;
 import java.util.List;
 
-// Endpoints de tarefas avulsas. Só recebe e devolve; a lógica fica no service.
+/**
+ * Controller = a "porta de entrada" da API para as tarefas avulsas.
+ * Ele só recebe o pedido HTTP, chama o Service e devolve a resposta em JSON.
+ * NÃO tem regra de negócio: quem valida e decide é o Service.
+ *
+ * @RestController = "esta classe atende requisições web e o que os métodos
+ * devolverem é convertido em JSON automaticamente".
+ * @RequestMapping("/tarefas") = endereço base: todas as rotas abaixo começam em /tarefas.
+ */
 @RestController
 @RequestMapping("/tarefas")
 public class TarefaAvulsaController {
 
+    // O Service que faz o trabalho de verdade ("final" = não troca depois de criado).
     private final TarefaAvulsaService service;
 
+    // Injeção de dependência: o Spring cria o Service e o entrega aqui.
     public TarefaAvulsaController(TarefaAvulsaService service) {
         this.service = service;
     }
 
-    // GET /tarefas?data=2026-12-04 (opcional; sem ele, usa hoje).
+    // GET /tarefas?data=2026-12-08 (opcional; sem ele, usa hoje).
+    // Só devolve tarefas ATIVAS. @RequestParam pega o que vem depois do "?" na URL.
+    // @DateTimeFormat diz que a data chega no formato ISO (ano-mês-dia).
     @GetMapping
     public List<TarefaAvulsaDTO> listar(
             @RequestParam(required = false)
@@ -29,15 +42,36 @@ public class TarefaAvulsaController {
     }
 
     // POST /tarefas: cria a tarefa e devolve 201 Created.
+    // @RequestBody pega o JSON do corpo e converte em TarefaAvulsaDTO.
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
     public TarefaAvulsaDTO criar(@RequestBody TarefaAvulsaDTO dto) {
         return service.criar(dto);
     }
 
-    // PATCH /tarefas/{id}/concluir?usuario=Débora
+    // BE-11: PUT /tarefas/7
+    // PUT = substitui os dados editáveis (titulo, descricao, dataPrevista, responsavel).
+    // @PathVariable pega o pedaço da URL entre chaves: em /tarefas/7, id vale 7.
+    @PutMapping("/{id}")
+    public TarefaAvulsaDTO atualizar(@PathVariable("id") Long id,
+                                     @RequestBody TarefaAvulsaDTO dto) {
+        return service.atualizar(id, dto);
+    }
+
+    // BE-11: PATCH /tarefas/7/status   corpo: { "ativo": false }
+    // PATCH = altera só UMA parte do recurso (aqui, apenas o "ativo").
+    // false = "exclui" (desativa, sem apagar do banco); true = reativa.
+    // Reaproveitamos o AtualizarStatusDTO, o mesmo usado nos aquários/tanques.
+    @PatchMapping("/{id}/status")
+    public TarefaAvulsaDTO alterarStatus(@PathVariable("id") Long id,
+                                         @RequestBody AtualizarStatusDTO dto) {
+        return service.alterarStatus(id, dto.getAtivo());
+    }
+
+    // PATCH /tarefas/7/concluir?usuario=Débora
+    // O nome de quem concluiu vai na query string (depois do "?").
     @PatchMapping("/{id}/concluir")
-    public TarefaAvulsaDTO concluir(@PathVariable Long id, @RequestParam String usuario) {
+    public TarefaAvulsaDTO concluir(@PathVariable("id") Long id, @RequestParam("usuario") String usuario) {
         return service.concluir(id, usuario);
     }
 }
