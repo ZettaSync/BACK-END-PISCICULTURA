@@ -27,16 +27,22 @@ import java.time.temporal.TemporalAdjusters;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
+// @Service marca esta classe como "camada de regras de negócio".
+// O Spring cria UMA instância dela automaticamente (isso se chama "bean")
+// e entrega para quem precisar (aqui, o SemanaControleController).
+// Fluxo da API:  Angular -> Controller -> Service -> Repository -> Banco
 @Service
 public class SemanaControleService {
 
     // Dias que aparecem na planilha, na ordem. List.of cria uma lista que não pode ser alterada.
+    // "static final" = é uma constante: existe uma só para a classe toda e nunca muda.
     private static final List<DiaSemana> DIAS_UTEIS = List.of(
             DiaSemana.SEG, DiaSemana.TER, DiaSemana.QUA, DiaSemana.QUI, DiaSemana.SEX);
 
@@ -47,9 +53,11 @@ public class SemanaControleService {
     private final SemanaControleRepository semanaRepository;
     private final AquarioTanqueRepository aquarioRepository;
 
-    // usado para conferir se os responsáveis existem e estão ativos.
+    // Usado para conferir se os responsáveis existem e estão ativos.
     private final UsuarioRepository usuarioRepository;
 
+    // Injeção de dependência: o Spring enxerga este construtor e entrega os
+    // repositories prontos. Você nunca precisa escrever "new SemanaControleRepository()".
     public SemanaControleService(SemanaControleRepository semanaRepository,
                                  AquarioTanqueRepository aquarioRepository,
                                  UsuarioRepository usuarioRepository) {
@@ -58,6 +66,12 @@ public class SemanaControleService {
         this.usuarioRepository = usuarioRepository;
     }
 
+    // ---------- RF-02 / BE-06: semana atual ----------
+
+    // @Transactional = abre uma "transação": um conjunto de operações no banco que
+    // acontecem juntas. Se algo falhar no meio, o Spring desfaz (rollback) tudo,
+    // evitando deixar dados pela metade. Aqui ela é de escrita, porque este método
+    // pode criar a semana e adicionar tanques novos nela.
     @Transactional
     public SemanaControleDTO obterOuCriarSemanaAtual() {
         // Segunda-feira da semana de hoje (se hoje já é segunda, usa hoje mesmo).
@@ -66,6 +80,12 @@ public class SemanaControleService {
         // Procura a semana no banco; se não achar, cria (orElseGet só executa se estiver vazio).
         SemanaControle semana = semanaRepository.findByDataInicio(inicio)
                 .orElseGet(() -> criarSemana(inicio));
+
+        // NOVO (BE-06): a semana pode ter sido criada ANTES de um tanque ser cadastrado
+        // ou ativado (ex.: no LAO, o "TADS" foi ativado na terça, mas a semana nasceu na segunda).
+        // Aqui conferimos se falta algum tanque ativo e, se faltar, adicionamos só os que faltam.
+        // Semanas passadas NUNCA passam por aqui, então o histórico (RF-07) fica intacto.
+        sincronizarTanquesAtivos(semana);
 
         return paraDTO(semana);
     }
@@ -78,20 +98,66 @@ public class SemanaControleService {
 
         // Para cada aquário/tanque ATIVO (desativados ficam de fora, RF-01), cria a linha da planilha.
         for (AquarioTanque tanque : aquarioRepository.findByAtivo(true, Sort.by("nomeRecipiente"))) {
-            ItemChecklistSemanal item = new ItemChecklistSemanal();
-            item.setAquarioTanque(tanque);
-
-            // Cria os 5 registros (SEG a SEX), cada um com L e TPA ainda não feitos.
-            for (DiaSemana dia : DIAS_UTEIS) {
-                item.addRegistro(new RegistroAtividade(dia));
-            }
-
-            semana.addItem(item);
+            semana.addItem(criarItem(tanque));
         }
 
         // O cascade ALL persiste semana -> itens -> registros em um único save.
+        // (cascade = "o que eu fizer com o pai, o JPA faz também com os filhos".)
         return semanaRepository.save(semana);
     }
+
+    // Monta UMA linha da planilha (um tanque) com os 5 dias (SEG a SEX) em branco.
+    // Foi separado em um método próprio porque duas partes do código precisam dele:
+    // criar a semana inteira (criarSemana) e completar uma semana que já existe
+    // (sincronizarTanquesAtivos). Assim a regra "5 dias, com L e TPA ainda não feitos"
+    // fica escrita em um único lugar.
+    private ItemChecklistSemanal criarItem(AquarioTanque tanque) {
+        ItemChecklistSemanal item = new ItemChecklistSemanal();
+        item.setAquarioTanque(tanque);
+
+        // Cria os 5 registros (SEG a SEX), cada um com L e TPA ainda não feitos.
+        for (DiaSemana dia : DIAS_UTEIS) {
+            item.addRegistro(new RegistroAtividade(dia));
+        }
+        return item;
+    }
+
+    // Garante que todo tanque ATIVO tenha uma linha na semana informada.
+    // Regras:
+    //  - só ADICIONA linhas que faltam; nunca remove nem altera as que já existem;
+    //  - tanque desativado depois que a semana nasceu continua na semana, para não
+    //    perder marcações já feitas (ex.: "Aquário 16" com L e TPA de segunda).
+    private void sincronizarTanquesAtivos(SemanaControle semana) {
+        // Guarda os ids dos tanques que JÁ estão na semana. Set (conjunto) serve para
+        // perguntar "este id já está aqui?" de forma rápida, com contains().
+        Set<Long> idsNaSemana = new HashSet<>();
+        for (ItemChecklistSemanal item : semana.getItens()) {
+            idsNaSemana.add(item.getAquarioTanque().getId());
+        }
+
+        // Marca se pelo menos um tanque foi adicionado (para saber se precisa do flush abaixo).
+        boolean adicionou = false;
+
+        // Percorre os tanques ativos e adiciona apenas os que ainda não estão na semana.
+        for (AquarioTanque tanque : aquarioRepository.findByAtivo(true, Sort.by("nomeRecipiente"))) {
+            if (!idsNaSemana.contains(tanque.getId())) {
+                // A semana já é um objeto gerenciado pelo JPA (veio do banco dentro da transação).
+                // Ao adicionar o item nela, o cascade ALL grava item + registros no banco.
+                semana.addItem(criarItem(tanque));
+                adicionou = true;
+            }
+        }
+
+        // flush() = "execute agora os INSERTs pendentes". Sem isso, eles só sairiam no fim
+        // do método (commit), e os registros novos ainda estariam SEM id quando montássemos
+        // o JSON. O Angular precisa desses ids para marcar L/TPA (PATCH /registros/{id}/marcar).
+        // Só chamamos quando algo foi adicionado, para não gastar ida ao banco à toa.
+        if (adicionou) {
+            semanaRepository.flush();
+        }
+    }
+
+    // ---------- BE-08: Observações e Responsáveis ----------
 
     @Transactional
     public ItemChecklistSemanalDTO atualizarObservacao(Long semanaId,
@@ -135,10 +201,13 @@ public class SemanaControleService {
 
     // Segunda-feira da semana atual. Mesma conta usada para criar a semana vigente,
     // assim "semana atual" significa exatamente a mesma coisa em todo o sistema.
+    // previousOrSame(MONDAY) = "a segunda-feira mais recente, ou hoje se hoje for segunda".
     private LocalDate segundaDaSemanaAtual() {
         return LocalDate.now().with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY));
     }
 
+    // Busca a semana pelo id e garante que ela ainda pode ser editada.
+    // Semanas anteriores à atual são somente leitura (RF-07).
     private SemanaControle buscarSemanaEditavel(Long semanaId) {
         // findById devolve um Optional (uma "caixa" que pode estar vazia).
         // orElseThrow: se a caixa estiver vazia, lança o erro 404 tratado no ApiExceptionHandler.
@@ -146,6 +215,7 @@ public class SemanaControleService {
                 .orElseThrow(() -> new RecursoNaoEncontradoException(
                         "Semana não encontrada: id " + semanaId));
 
+        // Se a semana começou antes da segunda-feira atual, ela já terminou: erro 400.
         if (semana.getDataInicio().isBefore(segundaDaSemanaAtual())) {
             throw new RequisicaoInvalidaException(
                     "A semana iniciada em " + semana.getDataInicio()
@@ -154,6 +224,7 @@ public class SemanaControleService {
         return semana;
     }
 
+    // Procura, dentro da semana, a linha que pertence ao tanque informado.
     private ItemChecklistSemanal buscarItemDaSemana(SemanaControle semana, Long aquarioTanqueId) {
         for (ItemChecklistSemanal item : semana.getItens()) {
             if (item.getAquarioTanque().getId().equals(aquarioTanqueId)) {
@@ -231,9 +302,15 @@ public class SemanaControleService {
         return nome.trim().toLowerCase(Locale.ROOT);
     }
 
+    // ---------- BE-10: Histórico ----------
 
+    // readOnly = true: transação só de leitura. Necessária aqui porque as listas
+    // (responsáveis, registros) são LAZY (preguiçosas): o Hibernate só as busca no banco
+    // quando alguém as lê, e isso precisa acontecer com a transação aberta, senão ocorre
+    // LazyInitializationException. Por isso a conversão para DTO acontece dentro do método.
     @Transactional(readOnly = true)
     public List<SemanaControleDTO> listarSemanas() {
+        // Da semana mais recente para a mais antiga; stream().map() converte cada uma em DTO.
         return semanaRepository.findAllByOrderByDataInicioDesc()
                 .stream()
                 .map(this::paraDTO)
