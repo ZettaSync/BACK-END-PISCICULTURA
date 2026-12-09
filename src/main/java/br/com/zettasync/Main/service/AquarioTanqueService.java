@@ -2,9 +2,12 @@ package br.com.zettasync.Main.service;
 
 import br.com.zettasync.Main.dto.AquarioTanqueDTO;
 import br.com.zettasync.Main.entity.AquarioTanque;
+import br.com.zettasync.Main.entity.ItemChecklistSemanal;
 import br.com.zettasync.Main.exception.RecursoNaoEncontradoException;
 import br.com.zettasync.Main.exception.RequisicaoInvalidaException;
 import br.com.zettasync.Main.repository.AquarioTanqueRepository;
+import br.com.zettasync.Main.repository.ItemChecklistSemanalRepository;
+import br.com.zettasync.Main.repository.LogRegistroAtividadeRepository;
 import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -15,7 +18,7 @@ import java.util.List;
 // @Service marca esta classe como "camada de regras de negócio".
 // O Spring cria UMA instância dela automaticamente (isso se chama "bean")
 // e entrega para quem precisar (o controller).
-// Fluxo da API:  Angular -> Controller -> Service -> Repository ->9c3fac7 — feat(aquario-tanque): add CRUD endpoints with soft-delete and error handling Banco
+// Fluxo da API:  Angular -> Controller -> Service -> Repository -> Banco
 @Service
 public class AquarioTanqueService {
 
@@ -26,8 +29,18 @@ public class AquarioTanqueService {
 
     private final AquarioTanqueRepository repository;
 
-    public AquarioTanqueService(AquarioTanqueRepository repository) {
+    // Repositories extras, necessários só para o DELETE: precisamos limpar o
+    // histórico (itens da planilha, registros e logs) antes de apagar o aquário.
+    private final ItemChecklistSemanalRepository itemRepository;
+    private final LogRegistroAtividadeRepository logRepository;
+
+    // Injeção de dependência: o Spring entrega os 3 repositories prontos.
+    public AquarioTanqueService(AquarioTanqueRepository repository,
+                                ItemChecklistSemanalRepository itemRepository,
+                                LogRegistroAtividadeRepository logRepository) {
         this.repository = repository;
+        this.itemRepository = itemRepository;
+        this.logRepository = logRepository;
     }
 
     // @Transactional(readOnly = true): abre uma "transação" só para leitura.
@@ -115,6 +128,41 @@ public class AquarioTanqueService {
         AquarioTanque entidade = buscarEntidade(id);
         entidade.setAtivo(ativo);
         return paraDTO(repository.save(entidade));
+    }
+
+    // EXCLUSÃO DEFINITIVA (DELETE físico). ATENÇÃO: não tem volta!
+    // Diferente do alterarStatus (que só desativa), aqui a linha some do banco,
+    // junto com TODO o histórico daquele aquário (marcações de L/TPA e logs).
+    //
+    // @Transactional é essencial aqui: são vários deletes em sequência.
+    // Se qualquer um falhar, o Spring desfaz todos (rollback) e nada fica
+    // apagado pela metade (ex.: logs apagados mas o aquário ainda lá).
+    @Transactional
+    public void excluir(Long id) {
+        // Passo 0: garante que o aquário existe. Se não existir, lança 404.
+        AquarioTanque aquario = buscarEntidade(id);
+
+        // Passo 1: apaga os LOGS de auditoria (quem marcou/desfez L e TPA).
+        // Eles apontam para os registros, então precisam sumir primeiro,
+        // senão o PostgreSQL recusa (erro de chave estrangeira).
+        logRepository.apagarPorAquarioId(id);
+
+        // Passo 2: apaga os ITENS da planilha (o aquário em cada semana).
+        // Como ItemChecklistSemanal tem cascade = ALL nos registros, apagar o item
+        // apaga automaticamente suas 5 células SEG–SEX (RegistroAtividade).
+        // O Hibernate também limpa sozinho a tabela dos responsáveis do item.
+        // Ex.: o "Aquário 3" tinha 8 semanas -> 8 itens -> 40 registros somem.
+        List<ItemChecklistSemanal> itens = itemRepository.findByAquarioTanqueId(id);
+        itemRepository.deleteAll(itens);
+
+        // flush() = manda os deletes ao banco AGORA, para garantir que os itens
+        // já sumiram antes de apagarmos o aquário (ordem importa por causa da
+        // chave estrangeira item -> aquário).
+        itemRepository.flush();
+
+        // Passo 3: finalmente apaga o aquário. O Hibernate também apaga as linhas
+        // da tabela de espécies dele (aquario_tanque_especie) automaticamente.
+        repository.delete(aquario);
     }
 
     // Busca a entidade pelo id. findById devolve um "Optional" (uma caixa que

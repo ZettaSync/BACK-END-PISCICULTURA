@@ -5,6 +5,7 @@ import br.com.zettasync.Main.dto.AtualizarStatusDTO;
 import br.com.zettasync.Main.service.AquarioTanqueService;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -70,5 +71,18 @@ public class AquarioTanqueController {
     public AquarioTanqueDTO alterarStatus(@PathVariable("id") Long id,
                                           @RequestBody AtualizarStatusDTO dto) {
         return service.alterarStatus(id, dto.getAtivo());
+    }
+
+    // DELETE /aquarios-tanques/5
+    // DELETE = apaga o recurso de verdade. NÃO tem corpo (body) na requisição.
+    // Remove o aquário E todo o histórico dele (irreversível).
+    // Responde 204 (No Content): "deu certo e não há nada para devolver",
+    // o código padrão para DELETE bem-sucedido. Se o id não existir, o service
+    // lança RecursoNaoEncontradoException e o ApiExceptionHandler responde 404.
+    // ResponseEntity<Void> = resposta sem corpo.
+    @DeleteMapping("/{id}")
+    public ResponseEntity<Void> excluir(@PathVariable("id") Long id) {
+        service.excluir(id);
+        return ResponseEntity.noContent().build();
     }
 }
