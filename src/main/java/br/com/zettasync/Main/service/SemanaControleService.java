@@ -87,7 +87,11 @@ public class SemanaControleService {
         // Semanas passadas NUNCA passam por aqui, então o histórico (RF-07) fica intacto.
         sincronizarTanquesAtivos(semana);
 
-        return paraDTO(semana);
+        // NOVO: na semana ATUAL, o checklist mostra só os tanques ATIVOS (o segundo
+        // parâmetro "true" = "somente ativos"). Tanque desativado NÃO é apagado: a linha e as
+        // marcações continuam no banco (RF-01), apenas não vão para a tela de trabalho.
+        // Se o tanque for reativado depois, ele volta ao checklist com tudo o que já foi marcado.
+        return paraDTO(semana, true);
     }
 
     // Monta uma semana nova (segunda a sexta) com uma linha para cada tanque ativo.
@@ -125,8 +129,9 @@ public class SemanaControleService {
     // Garante que todo tanque ATIVO tenha uma linha na semana informada.
     // Regras:
     //  - só ADICIONA linhas que faltam; nunca remove nem altera as que já existem;
-    //  - tanque desativado depois que a semana nasceu continua na semana, para não
-    //    perder marcações já feitas (ex.: "Aquário 16" com L e TPA de segunda).
+    //  - tanque desativado depois que a semana nasceu continua GUARDADO no banco, para não
+    //    perder marcações já feitas (ex.: "TADS" com TPA de segunda). Ele só deixa de
+    //    APARECER no checklist da semana atual (isso é feito em paraDTO, não aqui).
     private void sincronizarTanquesAtivos(SemanaControle semana) {
         // Guarda os ids dos tanques que JÁ estão na semana. Set (conjunto) serve para
         // perguntar "este id já está aqui?" de forma rápida, com contains().
@@ -195,8 +200,10 @@ public class SemanaControleService {
         semana.getResponsaveis().clear();
         semana.getResponsaveis().addAll(nomes);
 
-        // 4) Devolve a semana completa e atualizada.
-        return paraDTO(semana);
+        // 4) Devolve a semana completa e atualizada. Usa "true" (somente ativos) para
+        // ficar igual ao GET /semanas/atual: se o Angular trocar o checklist por esta
+        // resposta, os tanques inativos não podem reaparecer na tela.
+        return paraDTO(semana, true);
     }
 
     // Segunda-feira da semana atual. Mesma conta usada para criar a semana vigente,
@@ -311,9 +318,11 @@ public class SemanaControleService {
     @Transactional(readOnly = true)
     public List<SemanaControleDTO> listarSemanas() {
         // Da semana mais recente para a mais antiga; stream().map() converte cada uma em DTO.
+        // O histórico é o registro fiel do que aconteceu, então usa "false": mostra TODOS
+        // os tanques da semana, inclusive os que foram desativados depois.
         return semanaRepository.findAllByOrderByDataInicioDesc()
                 .stream()
-                .map(this::paraDTO)
+                .map(semana -> paraDTO(semana, false))
                 .toList();
     }
 
@@ -321,7 +330,10 @@ public class SemanaControleService {
     // Entidade = classe ligada ao banco. DTO = o formato do contrato JSON enviado ao Angular.
     // Converter evita expor detalhes internos do banco e mantém o contrato estável.
 
-    private SemanaControleDTO paraDTO(SemanaControle semana) {
+    // somenteAtivos = true  -> itens de tanques desativados ficam de fora do JSON (checklist de trabalho).
+    // somenteAtivos = false -> devolve todos os itens (histórico).
+    // O filtro age só no JSON: nada é removido da semana nem do banco.
+    private SemanaControleDTO paraDTO(SemanaControle semana, boolean somenteAtivos) {
         SemanaControleDTO dto = new SemanaControleDTO();
         dto.setId(semana.getId());
         dto.setDataInicio(semana.getDataInicio());
@@ -331,6 +343,11 @@ public class SemanaControleService {
 
         List<ItemChecklistSemanalDTO> itens = new ArrayList<>();
         for (ItemChecklistSemanal item : semana.getItens()) {
+            // "continue" pula para o próximo item sem converter este.
+            // Aqui: se só queremos ativos e o tanque está inativo, ele não entra no JSON.
+            if (somenteAtivos && !item.getAquarioTanque().isAtivo()) {
+                continue;
+            }
             itens.add(paraItemDTO(item));
         }
         // Mesma ordem da lista de tanques: por nome do recipiente.
