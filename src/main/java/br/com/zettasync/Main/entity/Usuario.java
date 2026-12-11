@@ -14,6 +14,9 @@ public class Usuario {
     @Column(nullable = false, length = 120)
     private String nome;
 
+    @Column(length = 120)
+    private String cargo;
+
     @Column(nullable = false)
     private boolean ativo = true;
 
@@ -27,4 +30,6 @@ public class Usuario {
     public void setNome(String nome) { this.nome = nome; }
     public boolean isAtivo() { return ativo; }
     public void setAtivo(boolean ativo) { this.ativo = ativo; }
+    public String getCargo() {return cargo;}
+    public void setCargo(String cargo) {this.cargo = cargo;}
 }
