@@ -23,6 +23,10 @@ public class ApiExceptionHandler {
     public ResponseEntity<Map<String, Object>> tratarRequisicaoInvalida(RequisicaoInvalidaException ex) {
         return montarResposta(HttpStatus.BAD_REQUEST, ex.getMessage());
     }
+    @ExceptionHandler(NaoAutorizadoException.class)
+    public ResponseEntity<Map<String, Object>> tratarNaoAutorizado(NaoAutorizadoException ex) {
+        return montarResposta(HttpStatus.UNAUTHORIZED, ex.getMessage());
+    }
 
     @ExceptionHandler(HttpMessageNotReadableException.class)
     public ResponseEntity<Map<String, Object>> tratarJsonInvalido(HttpMessageNotReadableException ex) {
