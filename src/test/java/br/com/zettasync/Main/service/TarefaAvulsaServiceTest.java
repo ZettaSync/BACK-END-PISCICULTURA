@@ -3,6 +3,7 @@ package br.com.zettasync.Main.service;
 import br.com.zettasync.Main.dto.TarefaAvulsaDTO;
 import br.com.zettasync.Main.entity.TarefaAvulsa;
 import br.com.zettasync.Main.entity.Usuario;
+import br.com.zettasync.Main.exception.NaoAutorizadoException;
 import br.com.zettasync.Main.exception.RecursoNaoEncontradoException;
 import br.com.zettasync.Main.exception.RequisicaoInvalidaException;
 import br.com.zettasync.Main.repository.TarefaAvulsaRepository;
@@ -49,10 +50,12 @@ class TarefaAvulsaServiceTest {
     private TarefaAvulsaService service;
 
     // Cenário 1: criar tarefa com dados válidos.
+    // BE-14: o criador é o operador da SESSÃO (id 1 = Débora), mesmo que o JSON
+    // traga outro nome em "criadoPor". O nome do JSON é ignorado.
     @Test
-    void criaTarefa_comOperadorExistente() {
+    void criaTarefa_usaOperadorDaSessao_ignoraCriadoPorDoJson() {
         Usuario debora = usuario(1L, "Débora");
-        when(usuarioRepository.findByNomeIgnoreCase("Débora")).thenReturn(Optional.of(debora));
+        when(usuarioRepository.findById(1L)).thenReturn(Optional.of(debora));
         // thenAnswer: simula o banco, que devolve a tarefa já com o id gerado (7).
         when(tarefaRepository.save(any(TarefaAvulsa.class))).thenAnswer(inv -> {
             TarefaAvulsa t = inv.getArgument(0);
@@ -62,10 +65,10 @@ class TarefaAvulsaServiceTest {
 
         TarefaAvulsaDTO entrada = new TarefaAvulsaDTO();
         entrada.setTitulo("  Trocar filtro  ");
-        entrada.setCriadoPor("Débora");
+        entrada.setCriadoPor("Outra Pessoa"); // tentativa de forjar autoria: deve ser ignorada
         entrada.setDataPrevista(LocalDate.of(2026, 12, 4));
 
-        TarefaAvulsaDTO saida = service.criar(entrada);
+        TarefaAvulsaDTO saida = service.criar(1L, entrada);
 
         assertEquals(7L, saida.getId());
         assertEquals("Trocar filtro", saida.getTitulo());
@@ -76,23 +79,48 @@ class TarefaAvulsaServiceTest {
         assertTrue(saida.isAtivo());
     }
 
-    // Cenário 2: operador inexistente não cria tarefa.
+    // Cenário 2: sessão apontando para operador inexistente não cria tarefa (401).
     @Test
-    void criar_rejeitaOperadorInexistente() {
-        when(usuarioRepository.findByNomeIgnoreCase("Fantasma")).thenReturn(Optional.empty());
+    void criar_rejeitaOperadorDaSessaoInexistente() {
+        when(usuarioRepository.findById(99L)).thenReturn(Optional.empty());
 
         TarefaAvulsaDTO entrada = new TarefaAvulsaDTO();
         entrada.setTitulo("Qualquer coisa");
-        entrada.setCriadoPor("Fantasma");
 
-        assertThrows(RecursoNaoEncontradoException.class, () -> service.criar(entrada));
+        assertThrows(NaoAutorizadoException.class, () -> service.criar(99L, entrada));
         // never() = garante que o save NUNCA foi chamado (nada foi gravado).
         verify(tarefaRepository, never()).save(any());
     }
 
-    // Cenário 3: concluir grava quem concluiu e quando.
+    // BE-14: operador desativado depois do login não cria tarefa.
     @Test
-    void concluir_gravaOperadorEHorario() {
+    void criar_rejeitaOperadorInativo() {
+        Usuario inativo = usuario(3L, "Ex-bolsista");
+        inativo.setAtivo(false);
+        when(usuarioRepository.findById(3L)).thenReturn(Optional.of(inativo));
+
+        TarefaAvulsaDTO entrada = new TarefaAvulsaDTO();
+        entrada.setTitulo("Qualquer coisa");
+
+        assertThrows(NaoAutorizadoException.class, () -> service.criar(3L, entrada));
+        verify(tarefaRepository, never()).save(any());
+    }
+
+    // BE-14: sem id de operador (rota fora do interceptor) nada é gravado.
+    @Test
+    void criar_rejeitaSessaoSemOperador() {
+        TarefaAvulsaDTO entrada = new TarefaAvulsaDTO();
+        entrada.setTitulo("Qualquer coisa");
+
+        assertThrows(NaoAutorizadoException.class, () -> service.criar(null, entrada));
+        verifyNoInteractions(usuarioRepository);
+        verify(tarefaRepository, never()).save(any());
+    }
+
+    // Cenário 3: concluir grava quem concluiu (operador da sessão) e quando.
+    // BE-14: quem criou (Débora) não muda; quem concluiu é o Bolsista (id 2).
+    @Test
+    void concluir_gravaOperadorDaSessaoEHorario_preservandoCriador() {
         TarefaAvulsa tarefa = new TarefaAvulsa();
         tarefa.setId(7L);
         tarefa.setTitulo("Trocar filtro");
@@ -100,15 +128,30 @@ class TarefaAvulsaServiceTest {
         tarefa.setCriadoPor(usuario(1L, "Débora"));
 
         when(tarefaRepository.findById(7L)).thenReturn(Optional.of(tarefa));
-        when(usuarioRepository.findByNomeIgnoreCase("Bolsista"))
-                .thenReturn(Optional.of(usuario(2L, "Bolsista")));
+        when(usuarioRepository.findById(2L)).thenReturn(Optional.of(usuario(2L, "Bolsista")));
         when(tarefaRepository.save(any(TarefaAvulsa.class))).thenAnswer(inv -> inv.getArgument(0));
 
-        TarefaAvulsaDTO saida = service.concluir(7L, "Bolsista");
+        TarefaAvulsaDTO saida = service.concluir(7L, 2L);
 
         assertTrue(saida.isConcluida());
         assertEquals("Bolsista", saida.getConcluidaPor());
         assertNotNull(saida.getHorarioConclusao());
+        // A autoria da criação continua intacta.
+        assertEquals("Débora", saida.getCriadoPor());
+    }
+
+    // BE-14: operador da sessão inativo não conclui; a tarefa continua pendente.
+    @Test
+    void concluir_rejeitaOperadorInativo() {
+        TarefaAvulsa tarefa = tarefaBase();
+        Usuario inativo = usuario(3L, "Ex-bolsista");
+        inativo.setAtivo(false);
+        when(tarefaRepository.findById(7L)).thenReturn(Optional.of(tarefa));
+        when(usuarioRepository.findById(3L)).thenReturn(Optional.of(inativo));
+
+        assertThrows(NaoAutorizadoException.class, () -> service.concluir(7L, 3L));
+        verify(tarefaRepository, never()).save(any());
+        assertFalse(tarefa.isConcluida());
     }
 
     // Cenário 4: não concluir duas vezes.
@@ -121,7 +164,7 @@ class TarefaAvulsaServiceTest {
 
         when(tarefaRepository.findById(7L)).thenReturn(Optional.of(tarefa));
 
-        assertThrows(RequisicaoInvalidaException.class, () -> service.concluir(7L, "Débora"));
+        assertThrows(RequisicaoInvalidaException.class, () -> service.concluir(7L, 1L));
         verify(tarefaRepository, never()).save(any());
     }
 
@@ -265,7 +308,7 @@ class TarefaAvulsaServiceTest {
         tarefa.setAtivo(false);
         when(tarefaRepository.findById(7L)).thenReturn(Optional.of(tarefa));
 
-        assertThrows(RequisicaoInvalidaException.class, () -> service.concluir(7L, "Débora"));
+        assertThrows(RequisicaoInvalidaException.class, () -> service.concluir(7L, 1L));
         verify(tarefaRepository, never()).save(any());
     }
 

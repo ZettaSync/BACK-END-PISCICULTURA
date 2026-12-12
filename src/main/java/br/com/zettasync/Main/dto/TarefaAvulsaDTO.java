@@ -10,6 +10,8 @@ import java.time.LocalDateTime;
  * objeto Usuario inteiro.
  *
  * BE-11: ganhou o campo "ativo" (contrato compartilhado com o front-end).
+ * BE-14: "criadoPor" e "concluidaPor" são SOMENTE de resposta. Na criação e na
+ * conclusão o servidor usa o operador da sessão e ignora esses campos se vierem no JSON.
  * Exemplo de JSON de uma tarefa do LAO:
  * {
  *   "id": 7, "titulo": "Trocar filtro do Oscar", "descricao": "Filtro externo",

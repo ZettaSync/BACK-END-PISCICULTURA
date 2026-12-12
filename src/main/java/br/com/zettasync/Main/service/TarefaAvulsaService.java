@@ -3,6 +3,7 @@ package br.com.zettasync.Main.service;
 import br.com.zettasync.Main.dto.TarefaAvulsaDTO;
 import br.com.zettasync.Main.entity.TarefaAvulsa;
 import br.com.zettasync.Main.entity.Usuario;
+import br.com.zettasync.Main.exception.NaoAutorizadoException;
 import br.com.zettasync.Main.exception.RecursoNaoEncontradoException;
 import br.com.zettasync.Main.exception.RequisicaoInvalidaException;
 import br.com.zettasync.Main.repository.TarefaAvulsaRepository;
@@ -18,6 +19,9 @@ import java.util.List;
 /**
  * Regras das tarefas avulsas (RF-05): criar na hora, listar do dia, concluir
  * e (BE-11) editar e desativar ("excluir" sem apagar do banco).
+ *
+ * BE-14: quem CRIOU e quem CONCLUIU a tarefa vem da sessão (operador logado),
+ * nunca do JSON ou da URL. O horário da conclusão é gravado aqui no servidor.
  *
  * @Service = marca esta classe como "camada de regras de negócio". O Spring cria
  * UMA instância dela sozinho (um "bean") e entrega ao Controller.
@@ -60,10 +64,14 @@ public class TarefaAvulsaService {
     // Cria uma tarefa. O id, os campos de conclusão e o "ativo" do DTO de entrada
     // são ignorados: uma tarefa nova sempre nasce ativa e pendente.
     // @Transactional (escrita): se algo falhar no meio, o Spring desfaz tudo (rollback).
+    // BE-14: o parâmetro operadorId é o id do operador LOGADO (vem da sessão).
+    // O campo "criadoPor" que o front enviar no JSON é IGNORADO: o criador da
+    // tarefa é sempre quem está logado. Exemplo no LAO: se a Débora está logada
+    // e o JSON diz "criadoPor": "Bolsista 1", a tarefa fica criada pela Débora.
     @Transactional
-    public TarefaAvulsaDTO criar(TarefaAvulsaDTO dto) {
+    public TarefaAvulsaDTO criar(Long operadorId, TarefaAvulsaDTO dto) {
         String titulo = validarTexto(dto.getTitulo(), "titulo", MAX_TITULO);
-        Usuario criador = buscarUsuario(dto.getCriadoPor(), "criadoPor");
+        Usuario criador = buscarOperadorDaSessao(operadorId);
 
         TarefaAvulsa tarefa = new TarefaAvulsa();
         tarefa.setTitulo(titulo);
@@ -147,8 +155,11 @@ public class TarefaAvulsaService {
     // Marca a tarefa como concluída, gravando quem concluiu e quando.
     // Não permite concluir de novo, para não sobrescrever quem fez de fato.
     // BE-11: também não permite concluir uma tarefa desativada.
+    // BE-14: quem concluiu é o operador da sessão (operadorId). Não existe mais
+    // nome na URL (?usuario=...). O horário é o do servidor (entidade usa LocalDateTime.now()).
+    // A autoria de criação (criadoPor) não muda: criar e concluir podem ser pessoas diferentes.
     @Transactional
-    public TarefaAvulsaDTO concluir(Long id, String nomeUsuario) {
+    public TarefaAvulsaDTO concluir(Long id, Long operadorId) {
         TarefaAvulsa tarefa = buscarEntidade(id);
 
         if (!tarefa.isAtivo()) {
@@ -159,7 +170,8 @@ public class TarefaAvulsaService {
             throw new RequisicaoInvalidaException("Esta tarefa já foi concluída.");
         }
 
-        tarefa.concluir(buscarUsuario(nomeUsuario, "usuario"));
+        // Só busca o operador depois das regras acima (tarefa existe, ativa, pendente).
+        tarefa.concluir(buscarOperadorDaSessao(operadorId));
         return paraDTO(tarefaRepository.save(tarefa));
     }
 
@@ -171,7 +183,24 @@ public class TarefaAvulsaService {
                         "Tarefa com id " + id + " não encontrada."));
     }
 
-    // Converte o nome recebido do front no Usuario do banco.
+    // BE-14: converte o id do operador da sessão no Usuario do banco.
+    // Problema aqui = problema de SESSÃO, por isso devolve 401 (NaoAutorizadoException):
+    //  - id nulo: a rota não passou pelo interceptor (erro de configuração);
+    //  - id inexistente: sessão apontando para um operador que não existe;
+    //  - operador inativo: foi desativado depois do login e não pode mais agir.
+    private Usuario buscarOperadorDaSessao(Long operadorId) {
+        if (operadorId == null) {
+            throw new NaoAutorizadoException("Operador da sessão não identificado.");
+        }
+        Usuario operador = usuarioRepository.findById(operadorId)
+                .orElseThrow(() -> new NaoAutorizadoException("Operador da sessão não encontrado."));
+        if (!operador.isAtivo()) {
+            throw new NaoAutorizadoException("Operador inativo não pode registrar atividades.");
+        }
+        return operador;
+    }
+
+    // Converte o NOME recebido do front no Usuario do banco (usado só para o "responsavel").
     // Ex.: "Débora" -> objeto Usuario da Débora. Sem nome ou nome inexistente = erro.
     private Usuario buscarUsuario(String nome, String campo) {
         if (nome == null || nome.isBlank()) {

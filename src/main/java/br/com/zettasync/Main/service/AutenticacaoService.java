@@ -82,6 +82,18 @@ public class AutenticacaoService {
         return sessao;
     }
 
+    // BE-14: valida o token (igual ao método validar) e devolve SÓ o id do operador logado.
+    // Quem usa: o SessaoInterceptor, que guarda esse id na requisição para o
+    // Controller e o Service saberem quem está agindo.
+    // Por que devolver o id (um número) e não o objeto Usuario? O Usuario da sessão é
+    // LAZY (carregado só quando lido). Lendo o id aqui, DENTRO da transação, evitamos
+    // depender de a conexão ainda estar aberta mais adiante. Exemplo no LAO: devolve 1
+    // quando quem está logado é a Débora.
+    @Transactional
+    public Long validarEObterOperadorId(String authorization) {
+        return validar(authorization).getUsuario().getId();
+    }
+
     // Encerra a sessão. Se o token já não existir, não faz nada.
     @Transactional
     public void logout(String authorization) {
@@ -122,4 +134,4 @@ public class AutenticacaoService {
         Usuario u = sessao.getUsuario();
         return new SessaoDTO(sessao.getToken(), u.getId(), u.getNome(), u.getCargo(), sessao.getExpiraEm());
     }
-}
+}

@@ -8,6 +8,7 @@ import br.com.zettasync.Main.entity.Usuario;
 import br.com.zettasync.Main.enums.AcaoLog;
 import br.com.zettasync.Main.enums.DiaSemana;
 import br.com.zettasync.Main.enums.TipoAtividade;
+import br.com.zettasync.Main.exception.NaoAutorizadoException;
 import br.com.zettasync.Main.exception.RecursoNaoEncontradoException;
 import br.com.zettasync.Main.exception.RequisicaoInvalidaException;
 import br.com.zettasync.Main.repository.LogRegistroAtividadeRepository;
@@ -25,9 +26,26 @@ import java.util.Optional;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
+/**
+ * Testes do RegistroAtividadeService (marcar/desfazer L e TPA).
+ *
+ * Teste unitário = verifica UM comportamento isolado, sem banco de verdade.
+ * Os repositories são "mocks" (dublês falsos do Mockito): ensinamos o que
+ * devem responder com when(...).thenReturn(...).
+ *
+ * @ExtendWith(MockitoExtension.class) liga o Mockito em modo "estrito": se um
+ * when(...) for escrito e nunca usado, o teste falha (evita configuração inútil).
+ *
+ * BE-14: o operador agora chega como parâmetro (operadorId, vindo da sessão),
+ * e não mais dentro do corpo (AcaoRegistroDTO só tem o "tipo").
+ */
 @ExtendWith(MockitoExtension.class)
 class RegistroAtividadeServiceTest {
 
+    // Id do operador logado usado na maioria dos cenários (a Débora).
+    private static final Long OPERADOR_ID = 7L;
+
+    // @Mock = cria um repository FALSO (não acessa o banco).
     @Mock
     private RegistroAtividadeRepository registroRepository;
 
@@ -37,6 +55,7 @@ class RegistroAtividadeServiceTest {
     @Mock
     private LogRegistroAtividadeRepository logRepository;
 
+    // @InjectMocks = cria o service de verdade e entrega a ele os mocks acima.
     @InjectMocks
     private RegistroAtividadeService service;
 
@@ -46,8 +65,7 @@ class RegistroAtividadeServiceTest {
         Usuario usuario = novoUsuario();
         prepararBusca(registro, usuario);
 
-        RegistroDiaDTO resposta = service.marcar(
-                10L, dto(TipoAtividade.LIMPEZA));
+        RegistroDiaDTO resposta = service.marcar(10L, OPERADOR_ID, dto(TipoAtividade.LIMPEZA));
 
         assertTrue(registro.isLimpezaFeita());
         assertSame(usuario, registro.getLimpezaPor());
@@ -69,8 +87,7 @@ class RegistroAtividadeServiceTest {
         Usuario usuario = novoUsuario();
         prepararBusca(registro, usuario);
 
-        RegistroDiaDTO resposta = service.marcar(
-                10L, dto(TipoAtividade.TPA));
+        RegistroDiaDTO resposta = service.marcar(10L, OPERADOR_ID, dto(TipoAtividade.TPA));
 
         assertTrue(registro.isTpaFeita());
         assertSame(usuario, registro.getTpaPor());
@@ -90,8 +107,7 @@ class RegistroAtividadeServiceTest {
         registro.marcar(TipoAtividade.LIMPEZA, usuario);
         prepararBusca(registro, usuario);
 
-        RegistroDiaDTO resposta = service.desfazer(
-                10L, dto(TipoAtividade.LIMPEZA));
+        RegistroDiaDTO resposta = service.desfazer(10L, OPERADOR_ID, dto(TipoAtividade.LIMPEZA));
 
         assertFalse(registro.isLimpezaFeita());
         assertNull(registro.getLimpezaPor());
@@ -111,8 +127,7 @@ class RegistroAtividadeServiceTest {
         registro.marcar(TipoAtividade.TPA, usuario);
         prepararBusca(registro, usuario);
 
-        RegistroDiaDTO resposta = service.desfazer(
-                10L, dto(TipoAtividade.TPA));
+        RegistroDiaDTO resposta = service.desfazer(10L, OPERADOR_ID, dto(TipoAtividade.TPA));
 
         assertFalse(registro.isTpaFeita());
         assertNull(registro.getTpaPor());
@@ -125,27 +140,72 @@ class RegistroAtividadeServiceTest {
         assertSame(usuario, log.getUsuario());
     }
 
+    // BE-14: quem DESFAZ é o operador da sessão, mesmo que a marcação original seja de outra pessoa.
+    @Test
+    void desfazer_logGuardaQuemDesfez_naoQuemMarcou() {
+        Usuario debora = novoUsuario();            // id 7, marcou a TPA
+        Usuario bolsista = new Usuario("Bolsista");
+        bolsista.setId(8L);                        // id 8, é quem está logado e desfaz
+        RegistroAtividade registro = novoRegistro();
+        registro.marcar(TipoAtividade.TPA, debora);
+
+        when(registroRepository.findById(10L)).thenReturn(Optional.of(registro));
+        when(usuarioRepository.findById(8L)).thenReturn(Optional.of(bolsista));
+
+        service.desfazer(10L, 8L, dto(TipoAtividade.TPA));
+
+        LogRegistroAtividade log = logSalvo();
+        assertEquals(AcaoLog.DESMARCOU, log.getAcao());
+        assertSame(bolsista, log.getUsuario());
+    }
+
     @Test
     void marcar_lancaErroQuandoRegistroNaoExiste() {
         when(registroRepository.findById(10L)).thenReturn(Optional.empty());
 
         assertThrows(RecursoNaoEncontradoException.class,
-                () -> service.marcar(10L, dto(TipoAtividade.LIMPEZA)));
+                () -> service.marcar(10L, OPERADOR_ID, dto(TipoAtividade.LIMPEZA)));
 
         verifyNoInteractions(usuarioRepository, logRepository);
     }
 
+    // BE-14: operador da sessão inexistente é problema de sessão (401), não 404.
     @Test
-    void marcar_lancaErroQuandoUsuarioNaoExiste() {
-        when(registroRepository.findById(10L))
-                .thenReturn(Optional.of(novoRegistro()));
-        when(usuarioRepository.findById(7L)).thenReturn(Optional.empty());
+    void marcar_lancaNaoAutorizadoQuandoOperadorDaSessaoNaoExiste() {
+        when(registroRepository.findById(10L)).thenReturn(Optional.of(novoRegistro()));
+        when(usuarioRepository.findById(OPERADOR_ID)).thenReturn(Optional.empty());
 
-        assertThrows(RecursoNaoEncontradoException.class,
-                () -> service.marcar(10L, dto(TipoAtividade.LIMPEZA)));
+        assertThrows(NaoAutorizadoException.class,
+                () -> service.marcar(10L, OPERADOR_ID, dto(TipoAtividade.LIMPEZA)));
 
         verify(registroRepository, never()).save(any());
         verifyNoInteractions(logRepository);
+    }
+
+    // BE-14: operador desativado depois do login não pode mais registrar ações.
+    @Test
+    void marcar_lancaNaoAutorizadoQuandoOperadorEstaInativo() {
+        Usuario inativo = novoUsuario();
+        inativo.setAtivo(false);
+        prepararBusca(novoRegistro(), inativo);
+
+        assertThrows(NaoAutorizadoException.class,
+                () -> service.marcar(10L, OPERADOR_ID, dto(TipoAtividade.LIMPEZA)));
+
+        verify(registroRepository, never()).save(any());
+        verifyNoInteractions(logRepository);
+    }
+
+    // BE-14: sem id de operador (rota fora do interceptor) nada é gravado.
+    @Test
+    void marcar_lancaNaoAutorizadoQuandoSessaoSemOperador() {
+        when(registroRepository.findById(10L)).thenReturn(Optional.of(novoRegistro()));
+
+        assertThrows(NaoAutorizadoException.class,
+                () -> service.marcar(10L, null, dto(TipoAtividade.LIMPEZA)));
+
+        verifyNoInteractions(usuarioRepository, logRepository);
+        verify(registroRepository, never()).save(any());
     }
 
     @Test
@@ -156,7 +216,7 @@ class RegistroAtividadeServiceTest {
                 .thenReturn(Optional.of(novoRegistro()));
 
         assertThrows(RequisicaoInvalidaException.class,
-                () -> service.marcar(10L, dto));
+                () -> service.marcar(10L, OPERADOR_ID, dto));
 
         verifyNoInteractions(usuarioRepository, logRepository);
     }
@@ -168,7 +228,7 @@ class RegistroAtividadeServiceTest {
         prepararBusca(registro, novoUsuario());
 
         assertThrows(RequisicaoInvalidaException.class,
-                () -> service.marcar(10L, dto(TipoAtividade.LIMPEZA)));
+                () -> service.marcar(10L, OPERADOR_ID, dto(TipoAtividade.LIMPEZA)));
 
         verify(registroRepository, never()).save(any());
         verifyNoInteractions(logRepository);
@@ -180,15 +240,18 @@ class RegistroAtividadeServiceTest {
         prepararBusca(registro, novoUsuario());
 
         assertThrows(RequisicaoInvalidaException.class,
-                () -> service.desfazer(10L, dto(TipoAtividade.TPA)));
+                () -> service.desfazer(10L, OPERADOR_ID, dto(TipoAtividade.TPA)));
 
         verify(registroRepository, never()).save(any());
         verifyNoInteractions(logRepository);
     }
 
+    // ---------------- auxiliares ----------------
+
+    // Ensina os mocks a devolver o registro 10 e o operador da sessão (id 7).
     private void prepararBusca(RegistroAtividade registro, Usuario usuario) {
         when(registroRepository.findById(10L)).thenReturn(Optional.of(registro));
-        when(usuarioRepository.findById(7L)).thenReturn(Optional.of(usuario));
+        when(usuarioRepository.findById(OPERADOR_ID)).thenReturn(Optional.of(usuario));
     }
 
     private RegistroAtividade novoRegistro() {
@@ -199,18 +262,19 @@ class RegistroAtividadeServiceTest {
 
     private Usuario novoUsuario() {
         Usuario usuario = new Usuario("Débora");
-        usuario.setId(7L);
+        usuario.setId(OPERADOR_ID);
         usuario.setAtivo(true);
         return usuario;
     }
 
+    // BE-14: o corpo só tem o tipo. O operador vem da sessão.
     private AcaoRegistroDTO dto(TipoAtividade tipo) {
         AcaoRegistroDTO dto = new AcaoRegistroDTO();
         dto.setTipo(tipo);
-        dto.setUsuarioId(7L);
         return dto;
     }
 
+    // ArgumentCaptor = "captura" o objeto que o service mandou salvar, para podermos inspecioná-lo.
     private LogRegistroAtividade logSalvo() {
         ArgumentCaptor<LogRegistroAtividade> captor =
                 ArgumentCaptor.forClass(LogRegistroAtividade.class);

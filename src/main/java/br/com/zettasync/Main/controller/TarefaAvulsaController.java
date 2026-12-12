@@ -1,5 +1,6 @@
 package br.com.zettasync.Main.controller;
 
+import br.com.zettasync.Main.config.SessaoInterceptor;
 import br.com.zettasync.Main.dto.AtualizarStatusDTO;
 import br.com.zettasync.Main.dto.TarefaAvulsaDTO;
 import br.com.zettasync.Main.service.TarefaAvulsaService;
@@ -43,10 +44,15 @@ public class TarefaAvulsaController {
 
     // POST /tarefas: cria a tarefa e devolve 201 Created.
     // @RequestBody pega o JSON do corpo e converte em TarefaAvulsaDTO.
+    // BE-14: @RequestAttribute pega o id do operador LOGADO, anotado pelo
+    // SessaoInterceptor após validar o token. É ele o "criadoPor" da tarefa;
+    // o "criadoPor" do JSON é ignorado.
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
-    public TarefaAvulsaDTO criar(@RequestBody TarefaAvulsaDTO dto) {
-        return service.criar(dto);
+    public TarefaAvulsaDTO criar(
+            @RequestAttribute(SessaoInterceptor.ATRIBUTO_OPERADOR_ID) Long operadorId,
+            @RequestBody TarefaAvulsaDTO dto) {
+        return service.criar(operadorId, dto);
     }
 
     // BE-11: PUT /tarefas/7
@@ -68,10 +74,13 @@ public class TarefaAvulsaController {
         return service.alterarStatus(id, dto.getAtivo());
     }
 
-    // PATCH /tarefas/7/concluir?usuario=Débora
-    // O nome de quem concluiu vai na query string (depois do "?").
+    // PATCH /tarefas/7/concluir   (sem corpo e sem parâmetros)
+    // BE-14: quem concluiu é o operador LOGADO (vem da sessão). O antigo
+    // "?usuario=Débora" não é mais necessário; se o front ainda enviar, é ignorado.
     @PatchMapping("/{id}/concluir")
-    public TarefaAvulsaDTO concluir(@PathVariable("id") Long id, @RequestParam("usuario") String usuario) {
-        return service.concluir(id, usuario);
+    public TarefaAvulsaDTO concluir(
+            @PathVariable("id") Long id,
+            @RequestAttribute(SessaoInterceptor.ATRIBUTO_OPERADOR_ID) Long operadorId) {
+        return service.concluir(id, operadorId);
     }
 }
